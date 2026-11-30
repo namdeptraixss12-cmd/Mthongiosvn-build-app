@@ -1,0 +1,78 @@
+name: Build Mthongiosvn IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build-ipa:
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Locate project root containing project.yml
+        id: locate
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROJECT_YML_PATH="$(find . -maxdepth 3 -name "project.yml" -print -quit || true)"
+          if [ -z "${PROJECT_YML_PATH}" ]; then
+            echo "Không tìm thấy project.yml trong repository." >&2
+            exit 1
+          fi
+          PROJECT_DIR="$(cd "$(dirname "${PROJECT_YML_PATH}")" && pwd)"
+          echo "project_dir=${PROJECT_DIR}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install XcodeGen
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Check active Xcode version
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+
+      - name: Run Scripts/build_ipa.sh if present, else fallback build
+        shell: bash
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          set -euo pipefail
+          if [ -f "Scripts/build_ipa.sh" ]; then
+            chmod +x Scripts/build_ipa.sh
+            ./Scripts/build_ipa.sh
+          else
+            rm -rf build
+            xcodegen generate
+            xcodebuild build \
+              -project MthongiosvnIPA.xcodeproj \
+              -scheme MthongiosvnIPA \
+              -configuration Release \
+              -sdk iphoneos \
+              -derivedDataPath build/DerivedData \
+              ARCHS=arm64 \
+              ONLY_ACTIVE_ARCH=NO \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY=""
+            APP_PATH="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" -print -quit)"
+            mkdir -p build/PayloadRoot/Payload
+            cp -R "${APP_PATH}" build/PayloadRoot/Payload/
+            (cd build/PayloadRoot && zip -qry ../MthongiosvnIPA.ipa Payload)
+            unzip -t build/MthongiosvnIPA.ipa
+          fi
+
+      - name: Upload MthongiosvnIPA.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: MthongiosvnIPA
+          path: ${{ steps.locate.outputs.project_dir }}/build/MthongiosvnIPA.ipa
+          if-no-files-found: error
